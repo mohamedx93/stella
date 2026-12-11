@@ -1,6 +1,7 @@
 import { EventType } from "@tanstack/ai";
 import { Result } from "better-result";
 import { describe, expect, test } from "bun:test";
+import fc from "fast-check";
 
 import {
   CHAT_CONSULT_ERROR_CODE,
@@ -8,6 +9,7 @@ import {
   CHAT_CONSULT_WORKER_STATUS,
   parseChatConsultActivityContent,
 } from "@stll/api-contract/chat-consult";
+import { assertProperty } from "@stll/property-testing";
 
 import type { SafeDb } from "@/api/db/safe-db-types";
 import {
@@ -27,6 +29,7 @@ import type { ChatThirdPartyBoundary } from "@/api/handlers/chat/third-party-bou
 import type { ChatMessage } from "@/api/handlers/chat/types";
 import { toSafeId } from "@/api/lib/branded-types";
 import type { PublicStreamChunk } from "@/api/lib/chat/tanstack-chat-runtime";
+import { createLocalRunBell } from "@/api/lib/desktop-runner/doorbell";
 import { MAX_OPEN_CONSULT_COMPLETIONS_PER_MEMBER } from "@/api/lib/desktop-runner/store";
 import type { ResolvedTanStackTextModel } from "@/api/lib/tanstack-ai-models";
 import { MANAGED_MODEL_TIER } from "@/api/lib/usage/managed-model-tier";
@@ -766,5 +769,346 @@ describe("local-only multi-model consult", () => {
         CHAT_CONSULT_ERROR_CODE.desktopUnavailable,
       );
     }
+  });
+
+  test("refuses localMode tools when synthesizer is cloud so local folder outputs never leave local synthesis", async () => {
+    const planResult = await resolveChatConsultPlan({
+      consult: {
+        workers: [
+          {
+            kind: "local",
+            harness: "claude-code",
+            modelId: "claude-sonnet-4-6",
+          },
+          { kind: "local", harness: "codex", modelId: "gpt-5.4" },
+        ],
+        synthesizer: {
+          kind: "cloud",
+          provider: "openai",
+          modelId: "gpt-5.4",
+        },
+        localMode: "tools",
+        linkedFolderId: "00000000-0000-4000-8000-000000000077",
+      },
+      isLocalRunRequested: false,
+      thirdPartyBoundary: { type: "raw" },
+      admission: testModelAdmission(ORG_ID, "chat.send"),
+      orgAIConfig: {
+        providers: [{ provider: "openai", apiKey: "test-key" }],
+        overrideModels: { chat: { provider: "openai", modelId: "gpt-5.4" } },
+        decision: null,
+      },
+      managedAIResidency: "eu",
+      modelTier: "standard",
+      organizationId: ORG_ID,
+      primaryModel: undefined,
+      safeDb: passthroughSafeDb,
+      localAgentsEnabled: true,
+      readDesktopAIActionPolicy: async () => Result.ok("on"),
+    });
+
+    expect(Result.isError(planResult)).toBe(true);
+    if (Result.isError(planResult)) {
+      expect(planResult.error.code).toBe("consult_provider_unsupported");
+    }
+  });
+
+  test("fails over unpinned local completion on limit_reached to another ready desktop while keeping explicit pins strict", async () => {
+    const DESKTOP_2 = "00000000-0000-4000-8000-000000000012";
+    const audits: LocalConsultAuditRecord[] = [];
+    const startedDesktops: string[] = [];
+    let runCounter = 0;
+
+    const localDeps: LocalConsultDeps = {
+      owner: { organizationId: ORG_ID, userId: USER_ID },
+      runBell: createLocalRunBell(),
+      recordAudit: (record) => {
+        audits.push(record);
+      },
+      control: {
+        readMemberRunners: async () =>
+          Result.ok(
+            asTestRaw<
+              Awaited<
+                ReturnType<LocalConsultDeps["control"]["readMemberRunners"]>
+              > extends Result<infer T, unknown>
+                ? T
+                : never
+            >([
+              {
+                desktopId: DESKTOP_ID,
+                connected: true,
+                harnesses: [
+                  {
+                    id: "claude-code",
+                    state: "ready",
+                    version: "2.1.0",
+                    capabilities: ["completion"],
+                    models: [{ id: "claude-sonnet-4-6" }],
+                  },
+                ],
+              },
+              {
+                desktopId: DESKTOP_2,
+                connected: true,
+                harnesses: [
+                  {
+                    id: "claude-code",
+                    state: "ready",
+                    version: "2.1.0",
+                    capabilities: ["completion"],
+                    models: [{ id: "claude-sonnet-4-6" }],
+                  },
+                ],
+              },
+            ]),
+          ),
+        startCompletionRun: async (input) => {
+          startedDesktops.push(input.desktopId);
+          runCounter += 1;
+          return Result.ok({
+            type: "assigned",
+            runId: `${input.desktopId}-run-${runCounter}`,
+          });
+        },
+        readRun: async ({ runId }) =>
+          Result.ok(
+            asTestRaw<
+              Awaited<
+                ReturnType<LocalConsultDeps["control"]["readRun"]>
+              > extends Result<infer T, unknown>
+                ? T
+                : never
+            >({
+              runId,
+              state: "finished",
+              outcome: runId.startsWith(DESKTOP_ID)
+                ? "limit_reached"
+                : "completed",
+              lostReason: null,
+            }),
+          ),
+        readEvents: async () =>
+          Result.ok({
+            items: [
+              {
+                seq: 1,
+                createdAt: new Date(0),
+                message: {
+                  type: "run.event",
+                  chunk: {
+                    type: "TEXT_MESSAGE_CONTENT",
+                    messageId: "m-2",
+                    delta: "Recovered on desktop 2.",
+                  },
+                },
+              },
+            ],
+            nextAfterSeq: null,
+          }),
+        cancelRun: async () => Result.ok({ type: "queued" }),
+      },
+    };
+
+    const unpinned = await executeLocalConsultCompletion({
+      deps: localDeps,
+      role: "worker",
+      target: {
+        kind: "local",
+        harness: "claude-code",
+        modelId: "claude-sonnet-4-6",
+      },
+      instructions: "Analyze clause.",
+      evidence: buildConsultEvidenceSnapshot(SAMPLE_HISTORY),
+      abortSignal: new AbortController().signal,
+      timeoutMs: 5000,
+    });
+    expect(unpinned.outcome).toBe("completed");
+    if (unpinned.outcome === "completed") {
+      expect(unpinned.desktopId).toBe(DESKTOP_2);
+      expect(unpinned.text).toBe("Recovered on desktop 2.");
+    }
+    expect(startedDesktops).toEqual([DESKTOP_ID, DESKTOP_2]);
+    expect(
+      audits.map((a) => [a.desktopId, a.executionMode, a.outcome]),
+    ).toEqual([
+      [DESKTOP_ID, "completion", CHAT_CONSULT_ERROR_CODE.harnessLimited],
+      [DESKTOP_2, "completion", "completed"],
+    ]);
+
+    // Explicit pin must never fail over to another desktop.
+    startedDesktops.length = 0;
+    const pinned = await executeLocalConsultCompletion({
+      deps: localDeps,
+      role: "worker",
+      target: {
+        kind: "local",
+        harness: "claude-code",
+        modelId: "claude-sonnet-4-6",
+        desktopId: DESKTOP_ID,
+      },
+      instructions: "Analyze clause.",
+      evidence: buildConsultEvidenceSnapshot(SAMPLE_HISTORY),
+      abortSignal: new AbortController().signal,
+      timeoutMs: 5000,
+    });
+    expect(pinned.outcome).toBe("failed");
+    if (pinned.outcome === "failed") {
+      expect(pinned.errorCode).toBe(CHAT_CONSULT_ERROR_CODE.harnessLimited);
+    }
+    expect(startedDesktops).toEqual([DESKTOP_ID]);
+  });
+
+  test("property: concurrent local workers always publish exactly one terminal record even on unexpected throws", async () => {
+    await assertProperty(
+      "local-consult-worker-concurrency-invariants",
+      fc.asyncProperty(
+        fc.array(
+          fc.constantFrom("ok" as const, "throw" as const, "limit" as const),
+          { minLength: 2, maxLength: 4 },
+        ),
+        async (outcomes) => {
+          const workers = outcomes.map((_, index) => ({
+            kind: "local" as const,
+            id: `worker-${index + 1}`,
+            target: {
+              kind: "local" as const,
+              harness:
+                index % 2 === 0 ? ("codex" as const) : ("claude-code" as const),
+              modelId: `model-${index + 1}`,
+            },
+          }));
+          const plan = {
+            workers,
+            synthesizer: {
+              kind: "local" as const,
+              target: workers[0]!.target,
+              implicit: true as const,
+            },
+          };
+          const outcomeByModel = new Map(
+            outcomes.map((outcome, index) => [`model-${index + 1}`, outcome]),
+          );
+          const localDeps: LocalConsultDeps = {
+            owner: { organizationId: ORG_ID, userId: USER_ID },
+            runBell: createLocalRunBell(),
+            control: {
+              readMemberRunners: async () =>
+                Result.ok(
+                  asTestRaw<
+                    Awaited<
+                      ReturnType<
+                        LocalConsultDeps["control"]["readMemberRunners"]
+                      >
+                    > extends Result<infer T, unknown>
+                      ? T
+                      : never
+                  >([
+                    {
+                      desktopId: DESKTOP_ID,
+                      connected: true,
+                      harnesses: [
+                        {
+                          id: "codex",
+                          state: "ready",
+                          version: "1.0.0",
+                          capabilities: ["completion"],
+                          models: workers.map((w) => ({
+                            id: w.target.modelId,
+                          })),
+                        },
+                        {
+                          id: "claude-code",
+                          state: "ready",
+                          version: "1.0.0",
+                          capabilities: ["completion"],
+                          models: workers.map((w) => ({
+                            id: w.target.modelId,
+                          })),
+                        },
+                      ],
+                    },
+                  ]),
+                ),
+              startCompletionRun: async (input) => {
+                const mode = outcomeByModel.get(input.model);
+                if (mode === "throw") {
+                  throw new Error("simulated runner control crash");
+                }
+                return Result.ok({
+                  type: "assigned",
+                  runId: `run-${input.model}`,
+                });
+              },
+              readRun: async ({ runId }) => {
+                const model = runId.replace(/^run-/u, "");
+                const mode = outcomeByModel.get(model);
+                return Result.ok(
+                  asTestRaw<
+                    Awaited<
+                      ReturnType<LocalConsultDeps["control"]["readRun"]>
+                    > extends Result<infer T, unknown>
+                      ? T
+                      : never
+                  >({
+                    runId,
+                    state: "finished",
+                    outcome: mode === "limit" ? "limit_reached" : "completed",
+                    lostReason: null,
+                  }),
+                );
+              },
+              readEvents: async ({ runId }) =>
+                Result.ok({
+                  items: [
+                    {
+                      seq: 1,
+                      createdAt: new Date(0),
+                      message: {
+                        type: "run.event",
+                        chunk: {
+                          type: "TEXT_MESSAGE_CONTENT",
+                          messageId: `msg-${runId}`,
+                          delta: `Answer for ${runId}`,
+                        },
+                      },
+                    },
+                  ],
+                  nextAfterSeq: null,
+                }),
+              cancelRun: async () => Result.ok({ type: "queued" }),
+            },
+          };
+
+          const gen = runConsultWorkers({
+            plan,
+            runId: "prop-run",
+            history: SAMPLE_HISTORY,
+            abortSignal: new AbortController().signal,
+            workerTimeoutMs: 5000,
+            executeWorker: async () =>
+              await Promise.reject(new Error("cloud worker should not run")),
+            localDeps,
+          });
+          let finalWorkers: readonly { status: string }[] = [];
+          for (;;) {
+            const step = await gen.next();
+            if (step.done) {
+              finalWorkers = step.value.snapshot.workers;
+              break;
+            }
+          }
+          expect(finalWorkers).toHaveLength(outcomes.length);
+          for (let i = 0; i < outcomes.length; i += 1) {
+            const expectedStatus =
+              outcomes[i] === "ok"
+                ? CHAT_CONSULT_WORKER_STATUS.done
+                : CHAT_CONSULT_WORKER_STATUS.error;
+            expect(finalWorkers[i]?.status).toBe(expectedStatus);
+          }
+        },
+      ),
+      { numRuns: 20 },
+    );
   });
 });

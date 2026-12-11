@@ -18,7 +18,6 @@ import type {
   StartLocalRunInput,
 } from "@/api/lib/desktop-runner/control";
 import type { DesktopRunnerRunBell } from "@/api/lib/desktop-runner/doorbell";
-import type { LocalRunNetworkPolicy } from "@/api/lib/desktop-runner/network-policy";
 import { getDesktopRunnerControl } from "@/api/lib/desktop-runner/runtime";
 import {
   MAX_OPEN_CONSULT_COMPLETIONS_PER_MEMBER,
@@ -55,6 +54,8 @@ const extractFinalTextFromEvents = (messages: readonly unknown[]): string => {
 
 export type LocalConsultAuditRecord = {
   role: "worker" | "synthesizer";
+  executionMode?: "completion" | "tools" | undefined;
+  linkedFolderId?: string | null | undefined;
   harness: ChatConsultLocalTarget["harness"];
   modelId: string;
   desktopId: string | null;
@@ -65,7 +66,9 @@ export type LocalConsultAuditRecord = {
 export type LocalConsultToolRunConfig = {
   mcp: StartLocalRunInput["mcp"];
   workspaceIds: readonly SafeId<"workspace">[];
-  readNetworkPolicy: () => Promise<Result<LocalRunNetworkPolicy, unknown>>;
+  readNetworkPolicy: () => Promise<
+    Result<StartLocalRunInput["network"], unknown>
+  >;
 };
 
 export type LocalConsultDeps = {
@@ -129,10 +132,14 @@ const toCompletionMessages = (
 const readStoredCompletionEvents = async (
   deps: LocalConsultDeps,
   runId: string,
+  abortSignal?: AbortSignal,
 ): Promise<Result<unknown[], unknown>> => {
   const messages: unknown[] = [];
   let afterSeq = 0;
   for (;;) {
+    if (abortSignal?.aborted === true) {
+      return Result.ok(messages);
+    }
     const page = await deps.control.readEvents({
       owner: deps.owner,
       runId,
@@ -176,10 +183,12 @@ const pickReadyCompletionDesktop = async ({
   deps,
   target,
   preferAttachments = false,
+  excludeDesktopIds,
 }: {
   deps: LocalConsultDeps;
   target: ChatConsultLocalTarget;
   preferAttachments?: boolean | undefined;
+  excludeDesktopIds?: ReadonlySet<string> | undefined;
 }): Promise<
   | {
       ok: true;
@@ -207,6 +216,9 @@ const pickReadyCompletionDesktop = async ({
   } | null = null;
 
   for (const runner of runnersResult.value) {
+    if (excludeDesktopIds?.has(runner.desktopId) === true) {
+      continue;
+    }
     if (
       target.desktopId !== undefined &&
       runner.desktopId !== target.desktopId
@@ -291,7 +303,7 @@ const mapFailedFinishedOutcome = (
       };
     case "limit_reached":
       return {
-        errorCode: CHAT_CONSULT_ERROR_CODE.providerError,
+        errorCode: CHAT_CONSULT_ERROR_CODE.harnessLimited,
         message: "The local harness reached its usage limit.",
       };
     case "failed":
@@ -405,7 +417,11 @@ const awaitLocalCompletionRun = async ({
             runId,
           };
         }
-        const events = await readStoredCompletionEvents(deps, runId);
+        const events = await readStoredCompletionEvents(
+          deps,
+          runId,
+          abortSignal,
+        );
         if (isAborted()) {
           await emitAudit(CHAT_CONSULT_ERROR_CODE.cancelled, desktopId, runId);
           return {
@@ -500,7 +516,11 @@ const awaitLocalCompletionRun = async ({
   }
 };
 
-export const executeLocalConsultCompletion = async ({
+const isFailoverEligibleError = (errorCode: ChatConsultErrorCode): boolean =>
+  errorCode === CHAT_CONSULT_ERROR_CODE.harnessLimited ||
+  errorCode === CHAT_CONSULT_ERROR_CODE.desktopBusy;
+
+const executeLocalConsultCompletionOnce = async ({
   deps,
   role,
   target,
@@ -508,6 +528,7 @@ export const executeLocalConsultCompletion = async ({
   evidence,
   abortSignal,
   timeoutMs,
+  excludeDesktopIds,
 }: {
   deps: LocalConsultDeps;
   role: "worker" | "synthesizer";
@@ -516,6 +537,7 @@ export const executeLocalConsultCompletion = async ({
   evidence: ConsultEvidenceSnapshot;
   abortSignal: AbortSignal;
   timeoutMs: number;
+  excludeDesktopIds?: ReadonlySet<string> | undefined;
 }): Promise<LocalConsultExecutionResult> => {
   const emitAudit = async (
     outcome: LocalConsultAuditRecord["outcome"],
@@ -524,6 +546,8 @@ export const executeLocalConsultCompletion = async ({
   ) => {
     await deps.recordAudit?.({
       role,
+      executionMode: "completion",
+      linkedFolderId: null,
       harness: target.harness,
       modelId: target.modelId,
       desktopId,
@@ -563,6 +587,7 @@ export const executeLocalConsultCompletion = async ({
     deps,
     target,
     preferAttachments: hasAttachments,
+    excludeDesktopIds,
   });
   if (isAborted()) {
     await emitAudit(
@@ -695,14 +720,45 @@ export const executeLocalConsultCompletion = async ({
   }
 };
 
+export const executeLocalConsultCompletion = async (options: {
+  deps: LocalConsultDeps;
+  role: "worker" | "synthesizer";
+  target: ChatConsultLocalTarget;
+  instructions: string;
+  evidence: ConsultEvidenceSnapshot;
+  abortSignal: AbortSignal;
+  timeoutMs: number;
+}): Promise<LocalConsultExecutionResult> => {
+  const first = await executeLocalConsultCompletionOnce(options);
+  if (
+    first.outcome === "completed" ||
+    options.target.desktopId !== undefined ||
+    options.abortSignal.aborted ||
+    first.desktopId === undefined ||
+    !isFailoverEligibleError(first.errorCode)
+  ) {
+    return first;
+  }
+  const second = await executeLocalConsultCompletionOnce({
+    ...options,
+    excludeDesktopIds: new Set([first.desktopId]),
+  });
+  return second.outcome === "failed" &&
+    second.errorCode === CHAT_CONSULT_ERROR_CODE.desktopUnavailable
+    ? first
+    : second;
+};
+
 const pickReadyToolDesktop = async ({
   deps,
   target,
   linkedFolderId,
+  excludeDesktopIds,
 }: {
   deps: LocalConsultDeps;
   target: ChatConsultLocalTarget;
   linkedFolderId?: string | undefined;
+  excludeDesktopIds?: ReadonlySet<string> | undefined;
 }): Promise<
   | { ok: true; desktopId: string; harnessVersion: string }
   | { ok: false; message: string }
@@ -718,6 +774,9 @@ const pickReadyToolDesktop = async ({
   }
 
   for (const runner of runnersResult.value) {
+    if (excludeDesktopIds?.has(runner.desktopId) === true) {
+      continue;
+    }
     if (
       target.desktopId !== undefined &&
       runner.desktopId !== target.desktopId
@@ -797,6 +856,8 @@ export const executeLocalConsultToolSubagent = async ({
   ) => {
     await deps.recordAudit?.({
       role: "worker",
+      executionMode: "tools",
+      linkedFolderId: linkedFolderId ?? null,
       harness: target.harness,
       modelId: target.modelId,
       desktopId,

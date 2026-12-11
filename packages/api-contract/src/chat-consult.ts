@@ -61,6 +61,7 @@ export const CHAT_CONSULT_ERROR_CODE = {
   emptyResponse: "empty_response",
   desktopUnavailable: "desktop_unavailable",
   desktopBusy: "desktop_busy",
+  harnessLimited: "harness_limited",
 } as const;
 export type ChatConsultErrorCode =
   (typeof CHAT_CONSULT_ERROR_CODE)[keyof typeof CHAT_CONSULT_ERROR_CODE];
@@ -164,6 +165,7 @@ const chatConsultErrorWorkerSchema = v.strictObject({
     CHAT_CONSULT_ERROR_CODE.emptyResponse,
     CHAT_CONSULT_ERROR_CODE.desktopUnavailable,
     CHAT_CONSULT_ERROR_CODE.desktopBusy,
+    CHAT_CONSULT_ERROR_CODE.harnessLimited,
   ]),
   message: v.pipe(v.string(), v.minLength(1), v.maxLength(500)),
 });

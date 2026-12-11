@@ -213,19 +213,34 @@ describe("chat-consult-picker.logic", () => {
           appVersion: "1.0.0",
           connected: true,
           lastSeenAt: "2026-12-11T00:00:00Z",
-          harnesses: [],
+          harnesses: [
+            {
+              id: "claude-code",
+              state: "ready",
+              version: "1.0.0",
+              capabilities: ["completion"],
+              approvalModes: ["plan"],
+              models: [
+                {
+                  id: "claude-sonnet-4-6",
+                  label: "Claude Sonnet 4.6",
+                  reasoningEfforts: [],
+                },
+              ],
+            },
+          ],
           linkedFolders: [
             {
               id: FOLDER_OK,
               name: "Matter Docs",
               state: "available",
-              approval: "allowed",
+              approval: "approved",
             },
             {
               id: FOLDER_DENIED,
               name: "Unapproved",
               state: "available",
-              approval: "not_allowed",
+              approval: "pending",
             },
           ],
         },

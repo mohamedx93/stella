@@ -21,6 +21,7 @@ import {
   buildConsultLinkedFolders,
   buildConsultRequest,
   buildLocalConsultCandidates,
+  canUseLocalConsultTools,
   type ConsultModelCandidate,
   consultTargetKey,
   isAllLocalConsult,
@@ -194,11 +195,16 @@ export const ChatConsultPicker = ({
     }),
   );
 
-  const localCandidates = buildLocalConsultCandidates(
-    runnersView.type === "items" ? runnersView.items : undefined,
-  );
+  const runnersReadiness =
+    runnersView.type === "items" ? runnersView.items : undefined;
+  const localCandidates = buildLocalConsultCandidates(runnersReadiness);
   const linkedFolders = buildConsultLinkedFolders(
-    runnersView.type === "items" ? runnersView.items : undefined,
+    runnersReadiness,
+    selectedWorkers,
+  );
+  const localToolsAllowed = canUseLocalConsultTools(
+    runnersReadiness,
+    selectedWorkers,
   );
   const cloudCandidates = buildCloudConsultCandidates(
     modelsView.type === "items" ? modelsView.items.options : undefined,
@@ -245,10 +251,6 @@ export const ChatConsultPicker = ({
     setSelectedFolderId(undefined);
     setChatConsult(threadRef, null);
   };
-
-  const hasLocalSelected = selectedWorkers.some(
-    (worker) => worker.kind === "local",
-  );
 
   const activeCount = activeConsult?.workers.length ?? 0;
   const allLocal =
@@ -351,7 +353,7 @@ export const ChatConsultPicker = ({
           </div>
         </ScrollArea>
 
-        {hasLocalSelected && (
+        {localToolsAllowed && (
           <div className="border-border space-y-1.5 border-t pt-2">
             <Button
               aria-pressed={effectiveLocalTools}

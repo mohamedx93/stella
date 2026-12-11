@@ -561,6 +561,19 @@ export const resolveChatConsultPlan = async ({
     return synthesizerResult;
   }
   const synthesizer = synthesizerResult.value;
+  if (
+    consult.localMode === CHAT_CONSULT_LOCAL_MODE.tools &&
+    synthesizer.kind === "cloud"
+  ) {
+    return Result.err(
+      new ChatConsultPlanError({
+        message:
+          "Local tool subagents require a local synthesizer so local folder contents are not sent to a cloud model.",
+        status: 400,
+        code: "consult_provider_unsupported",
+      }),
+    );
+  }
 
   const usageResult = await preflightConsultUsage({
     resolvedWorkers,
@@ -1116,16 +1129,31 @@ export const runConsultWorkers = async function* ({
     });
 
   const pending = plan.workers.map(async (worker, index) => {
-    const record = await runSingleConsultWorker({
-      worker,
-      evidence,
-      abortSignal,
-      workerTimeoutMs,
-      executeWorker,
-      localDeps,
-      localMode: plan.localMode,
-      linkedFolderId: plan.linkedFolderId,
+    const settled = await Result.tryPromise({
+      try: async () =>
+        await runSingleConsultWorker({
+          worker,
+          evidence,
+          abortSignal,
+          workerTimeoutMs,
+          executeWorker,
+          localDeps,
+          localMode: plan.localMode,
+          linkedFolderId: plan.linkedFolderId,
+        }),
+      catch: (): ChatConsultWorkerRecord => ({
+        id: worker.id,
+        target: worker.target,
+        status: CHAT_CONSULT_WORKER_STATUS.error,
+        errorCode: abortSignal.aborted
+          ? CHAT_CONSULT_ERROR_CODE.cancelled
+          : CHAT_CONSULT_ERROR_CODE.providerError,
+        message: abortSignal.aborted
+          ? "Cancelled."
+          : "The worker failed unexpectedly.",
+      }),
     });
+    const record = Result.isOk(settled) ? settled.value : settled.error;
     queue.push({ index, record });
     const wake = notify;
     notify = null;

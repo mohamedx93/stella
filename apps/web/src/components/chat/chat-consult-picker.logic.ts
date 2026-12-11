@@ -181,11 +181,54 @@ export type ConsultLinkedFolderOption = {
   desktopId: string;
 };
 
+export const canUseLocalConsultTools = (
+  readiness: ChatLocalRunReadiness | undefined,
+  workers: readonly ChatConsultWorkerTarget[],
+): boolean => {
+  if (readiness?.status !== "enabled" || !isAllLocalConsult(workers)) {
+    return false;
+  }
+  const connected = readiness.runners.filter((runner) => runner.connected);
+  for (const worker of workers) {
+    if (worker.kind !== "local") {
+      return false;
+    }
+    const matchingDesktop = connected.some((runner) => {
+      if (
+        worker.desktopId !== undefined &&
+        runner.desktopId !== worker.desktopId
+      ) {
+        return false;
+      }
+      return runner.harnesses.some(
+        (harness) =>
+          harness.id === worker.harness &&
+          harness.state === "ready" &&
+          harness.approvalModes.includes("plan") &&
+          harness.models.some((model) => model.id === worker.modelId),
+      );
+    });
+    if (!matchingDesktop) {
+      return false;
+    }
+  }
+  return true;
+};
+
 export const buildConsultLinkedFolders = (
   readiness: ChatLocalRunReadiness | undefined,
+  workers?: readonly ChatConsultWorkerTarget[],
 ): ConsultLinkedFolderOption[] => {
   if (readiness?.status !== "enabled") {
     return [];
+  }
+  const pinnedDesktopIds = new Set<string>();
+  if (workers !== undefined) {
+    for (const worker of workers) {
+      if (worker.kind === "local" && worker.desktopId !== undefined) {
+        pinnedDesktopIds.add(worker.desktopId);
+      }
+    }
   }
   const seen = new Set<string>();
   const out: ConsultLinkedFolderOption[] = [];
@@ -193,8 +236,18 @@ export const buildConsultLinkedFolders = (
     if (!runner.connected) {
       continue;
     }
+    if (pinnedDesktopIds.size > 0 && !pinnedDesktopIds.has(runner.desktopId)) {
+      continue;
+    }
+    const hasPlanHarness = runner.harnesses.some(
+      (harness) =>
+        harness.state === "ready" && harness.approvalModes.includes("plan"),
+    );
+    if (!hasPlanHarness) {
+      continue;
+    }
     for (const folder of runner.linkedFolders) {
-      if (folder.state !== "available" || folder.approval !== "allowed") {
+      if (folder.state !== "available" || folder.approval !== "approved") {
         continue;
       }
       if (seen.has(folder.id)) {
