@@ -18,6 +18,7 @@ import {
 } from "@/api/handlers/chat/multi-model-consult";
 import {
   executeLocalConsultCompletion,
+  executeLocalConsultToolSubagent,
   type LocalConsultAuditRecord,
   type LocalConsultDeps,
   streamLocalConsultSynthesis,
@@ -631,5 +632,139 @@ describe("local-only multi-model consult", () => {
 
     expect(result.outcome).toBe("completed");
     expect(forwardedCounts).toEqual([1]);
+  });
+
+  test("runs detached read-only plan-mode local subagent with linkedFolderId and refuses non-plan harnesses", async () => {
+    const FOLDER_ID = "00000000-0000-4000-8000-000000000055";
+    const startedRuns: {
+      approvals: string;
+      chat: unknown;
+      linkedFolderId: string | null;
+    }[] = [];
+    const baseDeps = makeLocalDeps({
+      harnesses: ["claude-code"],
+      answersByHarness: { "claude-code": "Checked folder leases." },
+    });
+    let seq = 0;
+    const localDeps: LocalConsultDeps = {
+      ...baseDeps,
+      toolRun: {
+        mcp: { serverName: "stella", url: "https://api.example.test/mcp" },
+        workspaceIds: [
+          toSafeId<"workspace">("00000000-0000-4000-8000-000000000077"),
+        ],
+        readNetworkPolicy: async () => Result.ok({ mode: "closed" }),
+      },
+      control: {
+        ...baseDeps.control,
+        readMemberRunners: async () =>
+          Result.ok(
+            asTestRaw<
+              Awaited<
+                ReturnType<LocalConsultDeps["control"]["readMemberRunners"]>
+              > extends Result<infer T, unknown>
+                ? T
+                : never
+            >([
+              {
+                desktopId: DESKTOP_ID,
+                connected: true,
+                approvedFolderIds: [FOLDER_ID],
+                linkedFolders: [
+                  { id: FOLDER_ID, name: "Matter Docs", state: "available" },
+                ],
+                harnesses: [
+                  {
+                    id: "claude-code",
+                    state: "ready",
+                    version: "2.1.0",
+                    capabilities: ["completion", "approvals"],
+                    approvalModes: ["plan", "ask"],
+                    models: [{ id: "claude-sonnet-4-6" }],
+                  },
+                  {
+                    id: "codex",
+                    state: "ready",
+                    version: "1.0.0",
+                    capabilities: ["completion"],
+                    approvalModes: ["ask"],
+                    models: [{ id: "gpt-5.4" }],
+                  },
+                ],
+              },
+            ]),
+          ),
+        startRun: async (input) => {
+          startedRuns.push({
+            approvals: input.approvals,
+            chat: input.chat,
+            linkedFolderId: input.linkedFolderId,
+          });
+          seq += 1;
+          return Result.ok({ type: "assigned", runId: `sub-run-${seq}` });
+        },
+        readRun: async ({ runId }) =>
+          Result.ok(
+            asTestRaw<
+              Awaited<
+                ReturnType<LocalConsultDeps["control"]["readRun"]>
+              > extends Result<infer T, unknown>
+                ? T
+                : never
+            >({ runId, state: "finished", outcome: "completed" }),
+          ),
+        readEvents: async () =>
+          Result.ok({
+            items: [
+              {
+                seq: 1,
+                message: {
+                  chunk: {
+                    type: "TEXT_MESSAGE_CONTENT",
+                    messageId: "m-sub-1",
+                    delta: "Checked folder leases.",
+                  },
+                },
+              },
+            ],
+            nextAfterSeq: null,
+          }),
+      },
+    };
+
+    const okResult = await executeLocalConsultToolSubagent({
+      deps: localDeps,
+      target: {
+        kind: "local",
+        harness: "claude-code",
+        modelId: "claude-sonnet-4-6",
+      },
+      instructions: "Inspect folder.",
+      evidence: buildConsultEvidenceSnapshot(SAMPLE_HISTORY),
+      linkedFolderId: FOLDER_ID,
+      abortSignal: new AbortController().signal,
+      timeoutMs: 5000,
+    });
+    expect(okResult.outcome).toBe("completed");
+    expect(startedRuns).toEqual([
+      { approvals: "plan", chat: null, linkedFolderId: FOLDER_ID },
+    ]);
+
+    // Harness without `plan` mode is refused (monotonic read-only ceiling).
+    const refusedResult = await executeLocalConsultToolSubagent({
+      deps: localDeps,
+      target: { kind: "local", harness: "codex", modelId: "gpt-5.4" },
+      instructions: "Inspect folder.",
+      evidence: buildConsultEvidenceSnapshot(SAMPLE_HISTORY),
+      linkedFolderId: FOLDER_ID,
+      abortSignal: new AbortController().signal,
+      timeoutMs: 5000,
+    });
+    expect(refusedResult.outcome).toBe("failed");
+    if (refusedResult.outcome === "failed") {
+      expect(refusedResult.errorCode).toBe(
+        CHAT_CONSULT_ERROR_CODE.desktopUnavailable,
+      );
+    }
   });
 });

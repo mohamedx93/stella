@@ -98,6 +98,13 @@ export type ChatConsultWorkerTarget = v.InferOutput<
   typeof chatConsultWorkerTargetSchema
 >;
 
+export const CHAT_CONSULT_LOCAL_MODE = {
+  completion: "completion",
+  tools: "tools",
+} as const;
+export type ChatConsultLocalMode =
+  (typeof CHAT_CONSULT_LOCAL_MODE)[keyof typeof CHAT_CONSULT_LOCAL_MODE];
+
 export const chatConsultRequestSchema = v.strictObject({
   workers: v.pipe(
     v.array(chatConsultWorkerTargetSchema),
@@ -105,6 +112,20 @@ export const chatConsultRequestSchema = v.strictObject({
     v.maxLength(CHAT_CONSULT_MAX_WORKERS),
   ),
   synthesizer: v.optional(chatConsultWorkerTargetSchema),
+  /**
+   * Execution mode for local harness workers:
+   * - `"completion"` (default): fast, tool-free completion.
+   * - `"tools"`: detached read-only (`plan`) local subagent run with access to
+   *   attached files, an optional linked folder, and Stella workspace MCP tools.
+   */
+  localMode: v.optional(
+    v.picklist([
+      CHAT_CONSULT_LOCAL_MODE.completion,
+      CHAT_CONSULT_LOCAL_MODE.tools,
+    ]),
+  ),
+  /** Optional linked folder on the member's computer for `localMode: "tools"`. */
+  linkedFolderId: v.optional(v.pipe(v.string(), v.uuid())),
 });
 export type ChatConsultRequest = v.InferOutput<typeof chatConsultRequestSchema>;
 
