@@ -7,8 +7,8 @@ import type {
   NotificationMetadataValue,
 } from "@stll/api-contract/notifications";
 
-import type { SafeDb } from "@/api/db/safe-db-types";
 import { notifications } from "@/api/db/schema";
+import type { Transaction } from "@/api/db/types";
 import type { SafeId } from "@/api/lib/branded-types";
 import { resourceIdSchema } from "@/api/lib/custom-schema";
 import { createTimestampIdCursorCodec } from "@/api/lib/db-pagination";
@@ -106,20 +106,17 @@ true satisfies UnexpectedProjectedNotificationColumn extends never
  * the scan is proportional to what is unread, not to the whole history.
  */
 export const readUnreadCount = async (
-  safeDb: SafeDb,
+  tx: Transaction,
   {
     organizationId,
     userId,
   }: { organizationId: SafeId<"organization">; userId: SafeId<"user"> },
 ) =>
-  await safeDb(
-    async (tx) =>
-      await tx.$count(
-        notifications,
-        and(
-          eq(notifications.userId, userId),
-          eq(notifications.organizationId, organizationId),
-          isNull(notifications.readAt),
-        ),
-      ),
+  await tx.$count(
+    notifications,
+    and(
+      eq(notifications.userId, userId),
+      eq(notifications.organizationId, organizationId),
+      isNull(notifications.readAt),
+    ),
   );

@@ -42,7 +42,7 @@ const config = {
 const markNotificationRead = createSafeRootHandler(
   config,
   async function* ({ params, safeDb, session, user }) {
-    const updated = yield* Result.await(
+    const outcome = yield* Result.await(
       safeDb(async (tx) => {
         // audit: skip — per-user read-state bookkeeping; no shared resource changes
         const rows = await tx
@@ -58,40 +58,38 @@ const markNotificationRead = createSafeRootHandler(
             ),
           )
           .returning({ id: notifications.id });
-        return rows;
+
+        if (rows.length === 0) {
+          // Either already read or not the caller's. Distinguish so a stale panel
+          // does not surface an error for a notification it already marked.
+          const exists = await tx.$count(
+            notifications,
+            and(
+              eq(notifications.id, params.notificationId),
+              eq(notifications.userId, user.id),
+              eq(notifications.organizationId, session.activeOrganizationId),
+            ),
+          );
+          if (exists === 0) {
+            return { status: "not-found" as const };
+          }
+        }
+
+        const unreadCount = await readUnreadCount(tx, {
+          organizationId: session.activeOrganizationId,
+          userId: user.id,
+        });
+        return { status: "ok" as const, unreadCount };
       }),
     );
 
-    if (updated.length === 0) {
-      // Either already read or not the caller's. Distinguish so a stale panel
-      // does not surface an error for a notification it already marked.
-      const exists = yield* Result.await(
-        safeDb(
-          async (tx) =>
-            await tx.$count(
-              notifications,
-              and(
-                eq(notifications.id, params.notificationId),
-                eq(notifications.userId, user.id),
-                eq(notifications.organizationId, session.activeOrganizationId),
-              ),
-            ),
-        ),
+    if (outcome.status === "not-found") {
+      return Result.err(
+        new HandlerError({ status: 404, message: "Notification not found" }),
       );
-      if (exists === 0) {
-        return Result.err(
-          new HandlerError({ status: 404, message: "Notification not found" }),
-        );
-      }
     }
 
-    const unreadCount = yield* Result.await(
-      readUnreadCount(safeDb, {
-        organizationId: session.activeOrganizationId,
-        userId: user.id,
-      }),
-    );
-    return Result.ok({ unreadCount });
+    return Result.ok({ unreadCount: outcome.unreadCount });
   },
 );
 
