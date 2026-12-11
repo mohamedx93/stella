@@ -47,6 +47,7 @@ import type { OpenRunMessage } from "@/api/lib/chat/run-log-roles";
 import { createStreamMessageCapture } from "@/api/lib/chat/stream-message-capture";
 import { messageTurnTiming } from "@/api/lib/chat/turn-timing";
 import { projectWithdrawnRunChunk } from "@/api/lib/chat/withdrawn-run-chunks";
+import { lockChatRunLogForAppend } from "@/api/lib/db/aggregate-lock";
 import { readCursorPage } from "@/api/lib/db/read-bounded";
 import { failureSink } from "@/api/lib/observability/failure";
 import { observeFailure } from "@/api/lib/observability/observe-failure";
@@ -1409,17 +1410,7 @@ const appendRunLogBatch = async ({
         },
       })
       .onConflictDoNothing();
-    const [log] = await tx
-      .select({
-        bytesUsed: chatRunLogs.bytesUsed,
-        closedAt: chatRunLogs.closedAt,
-        nextSeq: chatRunLogs.nextSeq,
-        turnId: chatRunLogs.turnId,
-      })
-      .from(chatRunLogs)
-      .where(logKey(organizationId, runId))
-      .for("update")
-      .limit(1);
+    const log = await lockChatRunLogForAppend(tx, { organizationId, runId });
     if (
       log === undefined ||
       log.turnId !== execution.id ||
@@ -1469,15 +1460,8 @@ const appendRunLogBatch = async ({
     if (nextBytes > BigInt(budget)) {
       return { type: "refused", reason: "run-too-large" };
     }
-    const [reference] = await tx
-      .select({ state: chatRunLogs.referenceSummary })
-      .from(chatRunLogs)
-      .where(logKey(organizationId, runId))
-      .limit(1);
-    const previous =
-      reference?.state ?? panic("Locked run log reference state disappeared");
     const referenceSummary = nextRunReferenceState({
-      state: previous,
+      state: log.referenceSummary,
       chunks,
       firstSeq: log.nextSeq,
     });

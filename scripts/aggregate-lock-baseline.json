@@ -1895,12 +1895,6 @@
   },
   {
     "file": "apps/api/src/lib/chat/run-log.ts",
-    "fingerprint": "577114dd864b0a1faa74c39f2649edcb1d2c892c7f41534e91311f398a7174af",
-    "count": 1,
-    "reason": "builder-for in apps/api/src/lib/chat/run-log.ts: Existing transaction coordination; migrate this acquisition through the aggregate owner."
-  },
-  {
-    "file": "apps/api/src/lib/chat/run-log.ts",
     "fingerprint": "7c296f0c33c1be86a77cf86c90d74ad6be5df9a4e706df18ee6db14717e4f413",
     "count": 1,
     "reason": "builder-for in apps/api/src/lib/chat/run-log.ts: Existing transaction coordination; migrate this acquisition through the aggregate owner."
