@@ -124,7 +124,7 @@ const offsetSequence = (offset: string): bigint => {
 };
 
 const chunkBytes = (chunk: StreamChunk): number =>
-  new TextEncoder().encode(JSON.stringify(chunk)).byteLength;
+  Buffer.byteLength(JSON.stringify(chunk));
 
 const canonicalChunk = (chunk: StreamChunk): string =>
   JSON.stringify(chunk, (_key, value: unknown) => {
