@@ -5,7 +5,8 @@ import { parsePlainDate } from "@stll/time";
 
 import { todayIn, weekOf } from "@/components/billing/work-week.logic";
 import { isTimeBillingRouteEnabled } from "@/hooks/use-time-billing-preview";
-import { ensureMemberPermission } from "@/lib/auth-queries";
+import { authClient } from "@/lib/auth-client";
+import { roleOptions } from "@/lib/auth-queries";
 import { pageTitle } from "@/lib/page-title";
 import { routeLoadMode } from "@/lib/query-view.logic";
 import {
@@ -46,11 +47,12 @@ export const Route = createFileRoute("/_protected/time")({
     ) {
       redirect({ to: "/workspaces", throw: true });
     }
+    const role = await ensureRouteQueryData(context.queryClient, roleOptions);
     if (
-      !(await ensureMemberPermission({
-        queryClient: context.queryClient,
+      !authClient.organization.checkRolePermission({
+        role,
         permissions: { timeEntry: ["read"] },
-      }))
+      })
     ) {
       redirect({ to: "/workspaces", throw: true });
     }

@@ -2,6 +2,8 @@ import { panic } from "better-result";
 
 import { isOrganizationRoleName } from "@stll/permissions/role-grants";
 
+import { authClient } from "@/lib/auth-client";
+
 /** The two answers where the next step is signing in differently. */
 export const INVITATION_REFUSALS = {
   EMAIL_VERIFICATION_REQUIRED_FOR_INVITATION: {
@@ -23,7 +25,6 @@ const isInvitationRefusalCode = (
 
 /** An invitation this account may answer, why the server refused to show it, or nothing to show. */
 export const loadInvitationView = async (invitationId: string) => {
-  const { authClient } = await import("@/lib/auth-client");
   const { data, error } = await authClient.organization.getInvitation({
     query: { id: invitationId },
   });

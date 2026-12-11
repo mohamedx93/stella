@@ -1,7 +1,5 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
-import { memberHasPermissions } from "@stll/permissions";
-
 import {
   getWeekStart,
   resolveKanbanGroupBy,
@@ -13,6 +11,7 @@ import { UNRESTRICTED_FIND } from "@/components/workspaces/table/table-find.logi
 import { isTimeBillingRouteEnabled } from "@/hooks/use-time-billing-preview";
 import { getFormattingLocale } from "@/i18n/i18n-store";
 import { getAnalytics } from "@/lib/analytics/provider";
+import { authClient } from "@/lib/auth-client";
 import { roleOptions } from "@/lib/auth-queries";
 import { detached } from "@/lib/detached";
 import { loadRouteResource } from "@/lib/errors/route-resource";
@@ -148,17 +147,15 @@ export const Route = createFileRoute(
       }
 
       const role = await ensureRouteQueryData(queryClient, roleOptions);
-      const canReadTimeEntries = memberHasPermissions({
+      const canReadTimeEntries = authClient.organization.checkRolePermission({
         role,
-        billingAccess: false,
         permissions: { timeEntry: ["read"] },
       });
       if (!canReadTimeEntries) {
         return;
       }
-      const canReviewTimeEntries = memberHasPermissions({
+      const canReviewTimeEntries = authClient.organization.checkRolePermission({
         role,
-        billingAccess: false,
         permissions: { timeEntry: ["approve"] },
       });
 

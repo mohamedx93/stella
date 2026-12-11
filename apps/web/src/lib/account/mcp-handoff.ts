@@ -5,6 +5,7 @@ import * as v from "valibot";
 import { mcpHandoffRedeemResultSchema } from "@stll/api-contract/mcp-web-handoff";
 
 import { handoffNavigationDestination } from "@/lib/account/handoff-url";
+import { authClient } from "@/lib/auth-client";
 import { normalizeRedirectTo } from "@/lib/redirect";
 
 declare global {
@@ -30,13 +31,13 @@ const redeem = async ({
   path: string;
   confirmation?: "confirmed";
 }) => {
-  const result = await Result.tryPromise(async () => {
-    const { authClient } = await import("@/lib/auth-client");
-    return await authClient.$fetch<unknown>("/mcp-handoff/redeem", {
-      method: "POST",
-      body: { code, path, ...(confirmed ? { confirmation: confirmed } : {}) },
-    });
-  });
+  const result = await Result.tryPromise(
+    async () =>
+      await authClient.$fetch<unknown>("/mcp-handoff/redeem", {
+        method: "POST",
+        body: { code, path, ...(confirmed ? { confirmation: confirmed } : {}) },
+      }),
+  );
   if (Result.isError(result)) {
     return { status: "refused" as const };
   }
