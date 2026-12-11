@@ -187,7 +187,7 @@ const cellsTranslate = createSafeHandler(
             entityId: entities.id,
             propertyId: fields.propertyId,
             content: fields.content,
-            tool: properties.tool,
+            toolType: sql<string | null>`${properties.tool}->>'type'`,
           })
           .from(fields)
           .innerJoin(
@@ -234,7 +234,7 @@ const cellsTranslate = createSafeHandler(
         : null;
 
     const cells = batch.flatMap((row) =>
-      row.tool.type === "ai-model" &&
+      row.toolType === "ai-model" &&
       row.content.type === "text" &&
       row.content.value.trim() !== ""
         ? [{ ...row, text: row.content.value }]
