@@ -516,6 +516,30 @@ const awaitLocalCompletionRun = async ({
   }
 };
 
+const failLocalConsultAttempt = async ({
+  emitAudit,
+  errorCode,
+  message,
+  desktopId,
+}: {
+  emitAudit: (
+    outcome: LocalConsultAuditRecord["outcome"],
+    desktopId: string | null,
+    runId: string | null,
+  ) => Promise<void>;
+  errorCode: ChatConsultErrorCode;
+  message: string;
+  desktopId: string | null;
+}): Promise<LocalConsultExecutionResult> => {
+  await emitAudit(errorCode, desktopId, null);
+  return {
+    outcome: "failed",
+    errorCode,
+    message,
+    ...(desktopId === null ? {} : { desktopId }),
+  };
+};
+
 const isFailoverEligibleError = (errorCode: ChatConsultErrorCode): boolean =>
   errorCode === CHAT_CONSULT_ERROR_CODE.harnessLimited ||
   errorCode === CHAT_CONSULT_ERROR_CODE.desktopBusy;
@@ -675,44 +699,29 @@ const executeLocalConsultCompletionOnce = async ({
         emitAudit,
       });
     case "completion_busy":
-      await emitAudit(
-        CHAT_CONSULT_ERROR_CODE.desktopBusy,
-        picked.desktopId,
-        null,
-      );
-      return {
-        outcome: "failed",
+      return await failLocalConsultAttempt({
+        emitAudit,
         errorCode: CHAT_CONSULT_ERROR_CODE.desktopBusy,
         message: "Connected computer is busy with other local completions.",
         desktopId: picked.desktopId,
-      };
+      });
     case "no_computer":
     case "harness_unavailable":
     case "model_unavailable":
     case "reasoning_effort_unavailable":
-      await emitAudit(
-        CHAT_CONSULT_ERROR_CODE.desktopUnavailable,
-        picked.desktopId,
-        null,
-      );
-      return {
-        outcome: "failed",
+      return await failLocalConsultAttempt({
+        emitAudit,
         errorCode: CHAT_CONSULT_ERROR_CODE.desktopUnavailable,
         message: `Local harness ${target.harness}:${target.modelId} is unavailable on the selected computer.`,
         desktopId: picked.desktopId,
-      };
+      });
     case "too_large":
-      await emitAudit(
-        CHAT_CONSULT_ERROR_CODE.providerError,
-        picked.desktopId,
-        null,
-      );
-      return {
-        outcome: "failed",
+      return await failLocalConsultAttempt({
+        emitAudit,
         errorCode: CHAT_CONSULT_ERROR_CODE.providerError,
         message: "Consult input exceeds the desktop runner frame limit.",
         desktopId: picked.desktopId,
-      };
+      });
     default: {
       startOutcome satisfies never;
       return panic(`Unknown completion start outcome: ${String(startOutcome)}`);
@@ -945,7 +954,7 @@ export const executeLocalConsultToolSubagent = async ({
     session: { type: "fresh" },
     instructions,
     messages: toCompletionMessages(evidence),
-    attachments: deps.attachments ?? [],
+    attachments: deps.attachments === undefined ? [] : [...deps.attachments],
     mcp: deps.toolRun.mcp,
     workspaceIds: deps.toolRun.workspaceIds,
     linkedFolderId: linkedFolderId ?? null,
@@ -953,17 +962,12 @@ export const executeLocalConsultToolSubagent = async ({
   });
 
   if (started.isErr()) {
-    await emitAudit(
-      CHAT_CONSULT_ERROR_CODE.providerError,
-      picked.desktopId,
-      null,
-    );
-    return {
-      outcome: "failed",
+    return await failLocalConsultAttempt({
+      emitAudit,
       errorCode: CHAT_CONSULT_ERROR_CODE.providerError,
       message: "Failed to start local consult subagent run.",
       desktopId: picked.desktopId,
-    };
+    });
   }
 
   const startOutcome = started.value;
@@ -980,17 +984,12 @@ export const executeLocalConsultToolSubagent = async ({
         emitAudit,
       });
     case "folder_busy":
-      await emitAudit(
-        CHAT_CONSULT_ERROR_CODE.desktopBusy,
-        picked.desktopId,
-        null,
-      );
-      return {
-        outcome: "failed",
+      return await failLocalConsultAttempt({
+        emitAudit,
         errorCode: CHAT_CONSULT_ERROR_CODE.desktopBusy,
         message: "Connected computer folder is currently busy.",
         desktopId: picked.desktopId,
-      };
+      });
     case "no_computer":
     case "harness_unavailable":
     case "model_unavailable":
@@ -998,29 +997,19 @@ export const executeLocalConsultToolSubagent = async ({
     case "approvals_unavailable":
     case "network_policy_unavailable":
     case "folder_unavailable":
-      await emitAudit(
-        CHAT_CONSULT_ERROR_CODE.desktopUnavailable,
-        picked.desktopId,
-        null,
-      );
-      return {
-        outcome: "failed",
+      return await failLocalConsultAttempt({
+        emitAudit,
         errorCode: CHAT_CONSULT_ERROR_CODE.desktopUnavailable,
         message: `Local harness ${target.harness}:${target.modelId} is unavailable for read-only tool consult.`,
         desktopId: picked.desktopId,
-      };
+      });
     case "too_large":
-      await emitAudit(
-        CHAT_CONSULT_ERROR_CODE.providerError,
-        picked.desktopId,
-        null,
-      );
-      return {
-        outcome: "failed",
+      return await failLocalConsultAttempt({
+        emitAudit,
         errorCode: CHAT_CONSULT_ERROR_CODE.providerError,
         message: "Consult input exceeds the desktop runner frame limit.",
         desktopId: picked.desktopId,
-      };
+      });
     default: {
       startOutcome satisfies never;
       return panic(`Unknown local run start outcome: ${String(startOutcome)}`);
