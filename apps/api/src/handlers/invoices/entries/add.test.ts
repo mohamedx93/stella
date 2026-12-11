@@ -47,26 +47,35 @@ const createContext = (
 
 describe("addEntries currency enforcement", () => {
   test("rejects a time entry whose currency differs from the invoice", async () => {
-    let call = 0;
-    const safeDb: AddEntriesCtx["safeDb"] = asTestRaw<AddEntriesCtx["safeDb"]>(
-      async () => {
-        call += 1;
-        if (call === 1) {
-          return Result.ok({
+    let txCalls = 0;
+    const tx = {
+      query: {
+        invoices: {
+          findFirst: async () => ({
             id: toSafeId<"invoice">("inv_test"),
             status: INVOICE_STATUS.DRAFT,
             currency: "USD",
-          });
-        }
-        return Result.ok([
-          {
-            id: toSafeId<"timeEntry">("te_1"),
-            status: BILLING_STATUS.APPROVED,
-            billable: true,
-            invoiceId: null,
-            currency: "EUR",
-          },
-        ]);
+          }),
+        },
+      },
+      select: () => ({
+        from: () => ({
+          where: async () => [
+            {
+              id: toSafeId<"timeEntry">("te_1"),
+              status: BILLING_STATUS.APPROVED,
+              billable: true,
+              invoiceId: null,
+              currency: "EUR",
+            },
+          ],
+        }),
+      }),
+    };
+    const safeDb: AddEntriesCtx["safeDb"] = asTestRaw<AddEntriesCtx["safeDb"]>(
+      async (fn: (client: typeof tx) => Promise<unknown>) => {
+        txCalls += 1;
+        return Result.ok(await fn(tx));
       },
     );
 
@@ -79,6 +88,7 @@ describe("addEntries currency enforcement", () => {
       ),
     );
 
+    expect(txCalls).toBe(1);
     expect(result).toEqual({
       code: 400,
       response: {
